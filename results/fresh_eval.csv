@@ -1,0 +1,9 @@
+﻿setting,model,n_features,auc,pr_auc,f1@0.5,recall@fpr0.01,thr@fpr0.01,recall@fpr0.05,thr@fpr0.05
+A_lexical,XGBoost,27,0.9943,0.9955,0.9623,0.9333,0.6133,0.98,0.0906
+A_lexical,LightGBM,27,0.9795,0.9856,0.931,0.8967,0.3492,0.95,0.0221
+A_lexical,RandomForest,27,0.995,0.9953,0.9552,0.9167,0.515,0.97,0.24
+A_lexical,LogisticRegression,27,0.9809,0.9862,0.9404,0.86,0.9258,0.9467,0.5184
+B_lexical_temporal,XGBoost,37,0.9962,0.997,0.9659,0.9333,0.6381,0.9867,0.0427
+B_lexical_temporal,LightGBM,37,0.9902,0.9926,0.935,0.8867,0.5162,0.96,0.0038
+B_lexical_temporal,RandomForest,37,0.9987,0.9987,0.9744,0.9733,0.44,0.9933,0.155
+B_lexical_temporal,LogisticRegression,37,0.9828,0.9873,0.9468,0.8867,0.8231,0.9433,0.5212

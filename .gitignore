@@ -1,0 +1,17 @@
+# ---- 原始下载缓存（体积大，build_dataset.py 可重新下载）----
+data/raw/
+
+# ---- 训练好的模型二进制（由 baseline.py / ablation.py 重新生成）----
+outputs/*.pkl
+
+# ---- Python 缓存 ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -12,7 +12,7 @@
 | --- | --- | --- |
 | 词法 / 结构特征 + 基线模型（4 模型对比） | 对照组（消融实验 A 组） | v0.1 已完成 |
 | 域名时序特征 + 消融实验 + 新鲜样本泛化评估 | 创新点 1 | v0.2 已完成 |
-| URL 规范化还原 + 混淆样本鲁棒性评估 | 创新点 2 | v0.3 待做 |
+| URL 规范化还原 + 混淆样本鲁棒性评估 | 创新点 2 | v0.3 已完成 |
 | SHAP 可解释 + 风险分层 + Streamlit 系统完善 | 创新点 3 | v0.4 待做 |
 
 ## 二、目录结构
@@ -24,6 +24,8 @@ url-detector/
 │  ├─ dataset.csv          # 标注数据集：url / label / domain / source / collect_date（已入库）
 │  └─ whois_cache.jsonl    # WHOIS 查询缓存（JSONL，可断点续跑，已入库）
 ├─ src/
+│  ├─ normalize.py          # URL 规范化还原（离线，v0.3）
+│  ├─ robustness.py         # 混淆鲁棒性评估（v0.3）
 │  ├─ features.py          # 27 维词法 / 结构特征提取
 │  ├─ build_dataset.py     # 数据集构建（多源恶意样本聚合 + Tranco 良性采样）
 │  ├─ baseline.py          # 基线训练评估（GroupShuffleSplit + 5 折按域名分组交叉验证）
@@ -74,7 +76,10 @@ python src/fresh_eval.py
 # 7. 生成论文配图
 python src/plot_results.py
 
-# 8. 启动 Streamlit 原型
+# 8. 混淆鲁棒性评估（v0.3，离线）
+python src/robustness.py
+
+# 9. 启动 Streamlit 原型
 python -m streamlit run src/app.py
 ```
 
@@ -83,7 +88,7 @@ python -m streamlit run src/app.py
 
 ## 四、已完成的实验结论（摘要）
 
-详细数据见 `results/`，过程记录见 `results/实验记录_v0.1.md`、`results/实验记录_v0.2.md`。
+详细数据见 `results/`，过程记录见 `results/实验记录_v0.1.md`、`results/实验记录_v0.2.md`、`results/实验记录_v0.3.md`。
 
 - **划分方式**：按主域名分组划分（`GroupShuffleSplit(groups=domain)`），训练 / 测试集域名重叠为 0，
   避免同一域名的 URL 同时出现在两侧导致指标虚高。
@@ -124,3 +129,9 @@ python -m streamlit run src/app.py
 
 系统为离线检测原型，仅对用户输入的 URL 字符串做静态分析，不访问、不解析、不探测目标站点；
 WHOIS / RDAP 查询仅针对唯一域名且结果本地缓存、查询限速。
+
+- **v0.3 规范化与鲁棒性**：8 种标签保持混淆变换下，raw 词法组 F1
+  0.9685→0.7941、固定阈值实际 FPR 1.8%→46.3%；规范化后指标与干净集一致
+  （变换被逐一逆转），normalized+时序组混淆 AUC 0.9935、实际 FPR 0.95%。
+  规范化在干净集有小幅代价（F1 0.9572 vs raw 0.9685），双通道干净集最高
+  但混淆误报仍高。详见 `results/实验记录_v0.3.md`。

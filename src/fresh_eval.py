@@ -10,11 +10,19 @@
 用主数据集训练好的 A / B 两组模型直接预测该集合，比较低误报率下的召回率。
 
 用法：
-    python src/fresh_eval.py
+    python src/fresh_eval.py            # 离线：不补查 WHOIS（缺失按哨兵值处理）
+    python src/fresh_eval.py --fetch-whois  # 显式允许按唯一域名补查 WHOIS
+
+方法学修正（v0.3）：
+  - 良性样本只从按域名分组划分的测试集抽取，不再从全数据集抽（避免训练泄漏）；
+  - 新鲜恶意样本排除与训练集重叠的 URL 与域名；
+  - recall@FPR 阈值在训练集内部验证集上确定，不在评估集 ROC 上选阈值，
+    并报告该阈值在评估集上的实际 FPR。
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import random
 from pathlib import Path
@@ -56,43 +64,70 @@ def ensure_whois(domains: list[str]) -> None:
         append_cache(rec)
 
 
-def metrics_at(model, X, y) -> dict:
+def threshold_at_fpr(y_true, prob, target) -> float:
+    """在验证集上选满足 FPR<=target 的最低阈值。"""
+    fpr, _, thr = roc_curve(y_true, prob)
+    ok = np.where(fpr <= target)[0]
+    return float(thr[ok[-1]]) if len(ok) else float(thr[0])
+
+
+def metrics_at(model, X, y, thresholds: dict) -> dict:
     prob = model.predict_proba(X)[:, 1]
     pred = (prob >= 0.5).astype(int)
-    fpr, tpr, thr = roc_curve(y, prob)
     out = {
         "auc": round(float(roc_auc_score(y, prob)), 4),
         "pr_auc": round(float(average_precision_score(y, prob)), 4),
         "f1@0.5": round(float(f1_score(y, pred)), 4),
     }
-    for target in (0.01, 0.05):
-        i = min(int(np.searchsorted(fpr, target)), len(tpr) - 1)
-        out[f"recall@fpr{target}"] = round(float(tpr[i]), 4)
-        out[f"thr@fpr{target}"] = round(float(thr[i]), 4)
+    for target, thr in thresholds.items():
+        pred_thr = (prob >= thr).astype(int)
+        out[f"recall@fpr{target}"] = round(float(pred_thr[y == 1].mean()), 4)
+        out[f"actual_fpr@{target}"] = round(float(pred_thr[y == 0].mean()), 4)
+        out[f"thr@fpr{target}"] = round(float(thr), 4)
     return out
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--fetch-whois", action="store_true",
+                    help="允许按唯一域名补查 WHOIS（默认离线，只用已有缓存）")
+    args = ap.parse_args()
     RESULT_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # ---------- 1. 构造评估集 ----------
     df = pd.read_csv(DATA_DIR / "dataset.csv", encoding="utf-8-sig")
-    fresh_urls = load_fresh_malicious()
+    y_all = df["label"].to_numpy(dtype=int)
+    groups = df["domain"].to_numpy()
+    tr, te = next(GroupShuffleSplit(n_splits=1, test_size=0.3, random_state=42)
+                  .split(df, y_all, groups))
+    train_urls = set(df.iloc[tr]["url"])
+    train_domains = set(groups[tr])
 
-    rnd = random.Random(7)
-    benign_df = df[df.label == 0].sample(n=min(len(fresh_urls), int((df.label == 0).sum())),
-                                        random_state=7)
+    # ---------- 1. 构造评估集（无泄漏） ----------
+    fresh_urls = load_fresh_malicious()
+    fresh_urls = [u for u in dict.fromkeys(fresh_urls)
+                  if u not in train_urls and get_domain(u) not in train_domains]
+    print(f"[新鲜恶意] 排除训练集 URL/域名重叠后 {len(fresh_urls)} 条")
+    # 良性只从测试划分抽取（域名与训练集天然不重叠）
+    benign_pool = df.iloc[te]
+    benign_pool = benign_pool[benign_pool.label == 0]
+    benign_df = benign_pool.sample(
+        n=min(len(fresh_urls), len(benign_pool)), random_state=7)
     eval_df = pd.DataFrame(
-        [{"url": u, "label": 1, "domain": get_domain(u), "collect_date": df["collect_date"].iloc[0]}
+        [{"url": u, "label": 1, "domain": get_domain(u),
+          "collect_date": df["collect_date"].max()}
          for u in fresh_urls] +
-        [{"url": r["url"], "label": 0, "domain": r["domain"], "collect_date": r["collect_date"]}
+        [{"url": r["url"], "label": 0, "domain": r["domain"],
+          "collect_date": r["collect_date"]}
          for _, r in benign_df.iterrows()]
     ).reset_index(drop=True)
     print(f"[评估集] {len(eval_df)} 条（恶意 {int((eval_df.label == 1).sum())}"
           f" / 良性 {int((eval_df.label == 0).sum())}）")
 
-    ensure_whois(eval_df["domain"].tolist())
+    if args.fetch_whois:
+        ensure_whois(eval_df["domain"].tolist())
+    else:
+        print("[WHOIS] 离线模式：只用已有缓存，未缓存域名按缺失处理")
 
     # ---------- 2. 特征 ----------
     X_lex = np.asarray([to_vector(extract_features(u)) for u in eval_df["url"]], dtype=float)
@@ -100,34 +135,40 @@ def main() -> None:
     X_all = np.hstack([X_lex, temp.to_numpy(dtype=float)])
     y = eval_df["label"].to_numpy(dtype=int)
 
-    mal = eval_df[y == 1]
     mal_age = temp.loc[y == 1, "age_days"]
     print(f"[新鲜恶意] WHOIS 覆盖 {temp.loc[y == 1, 'has_whois'].mean():.2%}"
           f"，中位年龄 {mal_age[mal_age >= 0].median() if (mal_age >= 0).any() else -1:.0f} 天"
           f"，90 天内新注册占比 {(mal_age.between(0, 90)).mean():.2%}")
 
-    # ---------- 3. 用主数据集训练，评估该集合 ----------
+    # ---------- 3. 训练 + 验证集定阈值 + 评估 ----------
     X_tr_lex = np.asarray([to_vector(extract_features(u)) for u in df["url"]], dtype=float)
     temp_tr = build_matrix(df)
     X_tr_all = np.hstack([X_tr_lex, temp_tr.to_numpy(dtype=float)])
-    y_tr = df["label"].to_numpy(dtype=int)
-    tr, _ = next(GroupShuffleSplit(n_splits=1, test_size=0.3, random_state=42)
-                 .split(X_tr_lex, y_tr, df["domain"].to_numpy()))
+    # 训练集内部验证划分（分组），仅用于定阈值
+    sub_tr, sub_val = next(GroupShuffleSplit(n_splits=1, test_size=0.15, random_state=42)
+                           .split(df.iloc[tr], y_all[tr], groups[tr]))
+    val_idx = tr[sub_val]
 
+    from sklearn.base import clone
     rows = []
-    for setting, Xtr, Xev, n_feat in (("A_lexical", X_tr_lex[tr], X_lex, len(FEATURE_NAMES)),
-                                     ("B_lexical_temporal", X_tr_all[tr], X_all,
-                                      len(FEATURE_NAMES) + len(TEMPORAL_FEATURES))):
-        for mname, model in make_models().items():
-            model.fit(Xtr, y_tr[tr])
-            m = metrics_at(model, Xev, y)
+    for setting, Xfull, Xev, n_feat in (("A_lexical", X_tr_lex, X_lex, len(FEATURE_NAMES)),
+                                        ("B_lexical_temporal", X_tr_all, X_all,
+                                         len(FEATURE_NAMES) + len(TEMPORAL_FEATURES))):
+        for mname, proto in make_models().items():
+            m_val = clone(proto).fit(Xfull[tr[sub_tr]], y_all[tr[sub_tr]])
+            val_prob = m_val.predict_proba(Xfull[val_idx])[:, 1]
+            thresholds = {t: threshold_at_fpr(y_all[val_idx], val_prob, t)
+                          for t in (0.01, 0.05)}
+            model = clone(proto).fit(Xfull[tr], y_all[tr])
+            m = metrics_at(model, Xev, y, thresholds)
             rows.append({"setting": setting, "model": mname, "n_features": n_feat, **m})
             print(f"  {setting:<20}{mname:<19}AUC={m['auc']:.4f}  "
-                  f"recall@FPR1%={m['recall@fpr0.01']:.4f}  recall@FPR5%={m['recall@fpr0.05']:.4f}")
+                  f"recall@FPR1%={m['recall@fpr0.01']:.4f}"
+                  f"(实际FPR {m['actual_fpr@0.01']:.4f})")
 
     out = pd.DataFrame(rows)
     out.to_csv(RESULT_DIR / "fresh_eval.csv", index=False, encoding="utf-8-sig")
-    print("\n[保存] results/fresh_eval.csv")
+    print("[保存] results/fresh_eval.csv")
 
 
 if __name__ == "__main__":

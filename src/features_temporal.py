@@ -129,12 +129,14 @@ def build_matrix(df: pd.DataFrame) -> pd.DataFrame:
     ref_default = datetime.now(timezone.utc)
 
     rows = []
-    memo: dict[str, dict] = {}
+    # memo 键必须含采集日期：同一域名在不同采集日的年龄特征不同
+    memo: dict[tuple, dict] = {}
     for domain, ref in zip(df["domain"], ref_dates):
         ref_dt = ref.to_pydatetime() if pd.notna(ref) else ref_default
-        if domain not in memo:
-            memo[domain] = compute(cache.get(domain), ref_dt)
-        rows.append(memo[domain])
+        key = (domain, ref_dt.date().isoformat())
+        if key not in memo:
+            memo[key] = compute(cache.get(domain), ref_dt)
+        rows.append(memo[key])
     return pd.DataFrame(rows, columns=TEMPORAL_FEATURES, index=df.index)
 
 

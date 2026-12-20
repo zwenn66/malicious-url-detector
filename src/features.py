@@ -96,7 +96,10 @@ def get_domain(url: str) -> str:
 def extract_features(url: str) -> OrderedDict:
     """提取单条 URL 的静态特征，返回有序字典（键顺序即特征顺序）。"""
     url = (url or "").strip()
-    parsed = urlsplit(url if "://" in url else "http://" + url)
+    try:
+        parsed = urlsplit(url if "://" in url else "http://" + url)
+    except ValueError:
+        parsed = urlsplit("http://invalid.invalid/")
     host = (parsed.hostname or "").lower()
     path = parsed.path or ""
     query = parsed.query or ""
@@ -117,8 +120,14 @@ def extract_features(url: str) -> OrderedDict:
     f["host_entropy"] = round(_entropy(domain), 4)
     f["url_entropy"] = round(_entropy(url), 4)
     f["has_ip"] = int(bool(_IP_RE.match(host)))
-    f["has_at"] = int("@" in url)
-    f["has_port"] = int(parsed.port is not None)
+    # has_at 只统计 authority 中的 userinfo 伪装（@ 在主机之前），
+    # 路径/查询中的 @（如邮箱参数）不算伪装信号
+    authority = url.split("://", 1)[-1].split("/", 1)[0].split("?", 1)[0]
+    f["has_at"] = int("@" in authority)
+    try:
+        f["has_port"] = int(parsed.port is not None)
+    except ValueError:  # 非法端口（如 :99999、:abc）不抛异常，记为有端口异常
+        f["has_port"] = 1
     f["is_https"] = int(scheme == "https")
     f["num_params"] = len([p for p in query.split("&") if p]) if query else 0
     f["path_depth"] = len([p for p in path.split("/") if p])
